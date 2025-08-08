@@ -1,0 +1,179 @@
+//*****************************************
+// Universidad del Valle de Guatemala 
+// BE3029 - Electrónica Digital 2
+// Abby Barrios 23137
+// 01/08/2025
+// Laboratorio 3 - Interrupciones y Temporizador
+// MCU: ESP32 dev kit 1.0
+//*****************************************
+
+//*****************************************/
+// Librerías
+//*****************************************/
+#include <Arduino.h>
+#include "esp_timer.h" // Librería del temporizador del ESP32
+
+//*****************************************/
+//Definiciones
+//*****************************************/
+// LEDs contador manual
+#define LEDM_0 19
+#define LEDM_1 18
+#define LEDM_2 21
+#define LEDM_3 2
+
+// LEDs contador automático 
+#define LEDA_0 4
+#define LEDA_1 5
+#define LEDA_2 15
+#define LEDA_3 13
+
+// LED de alarma
+#define LED_ALARMA 22
+
+// Botones PULLUP
+#define BTN_INC 25
+#define BTN_DEC 27
+
+// Touch reset (GPIO14)
+#define TOUCH_PIN 14
+
+#define DEBOUNCE 200 // Antirebote de botones
+#define TICK_US 250000  // 250 ms en microsegundos
+
+//*****************************************/
+// Variables globales
+//*****************************************/
+// Variablex para el contador
+volatile int contadorManual = 0; 
+volatile int contadorAutomatico = 0; 
+volatile bool alarmaEncendida = false;
+
+// Variables para saber si se presionó el botón 
+volatile unsigned long lastInc = 0;
+volatile unsigned long lastDec = 0;
+
+uint16_t touchBase = 0;
+uint16_t touchUmbral = 0;
+volatile bool touchFlag = false;
+
+
+esp_timer_handle_t timer250ms = nullptr; //Handle del timer0
+
+//*****************************************/
+// INTERRUPCIONES
+//*****************************************/
+
+// Botón incremento
+void IRAM_ATTR ISR_INC() {
+  unsigned long t = millis();
+  if (t - lastInc > DEBOUNCE) {
+    contadorManual = (contadorManual + 1) & 0x0F; // Circular 0-15
+    lastInc = t;
+  }
+}
+
+// Botón decremento
+void IRAM_ATTR ISR_DEC() {
+  unsigned long t = millis();
+  if (t - lastDec > DEBOUNCE) {
+    contadorManual = (contadorManual - 1 + 16) & 0x0F; // Circular 0-15
+    lastDec = t;
+  }
+}
+
+// Timer0
+void IRAM_ATTR onTimer250ms(void *arg) {
+  contadorAutomatico = (contadorAutomatico + 1) & 0x0F; // Circular 0-15
+
+  // Comparador y alarma 
+  if (contadorAutomatico == contadorManual) {
+    alarmaEncendida = !alarmaEncendida; // Alterna estado
+    digitalWrite(LED_ALARMA, alarmaEncendida ? HIGH : LOW);
+    contadorAutomatico = 0; // Reinicia automático
+  }
+}
+
+// Touch (reset del contador automático) CABLE
+void IRAM_ATTR touchISR() {
+  touchFlag = true;
+}
+
+//*****************************************/
+// Funciones principal
+//*****************************************/
+// Valores en 4 bits de 0 a 16 
+static inline void mostrar4bits(int v, int p0, int p1, int p2, int p3) {
+  digitalWrite(p0, (v >> 0) & 0x01);
+  digitalWrite(p1, (v >> 1) & 0x01);
+  digitalWrite(p2, (v >> 2) & 0x01);
+  digitalWrite(p3, (v >> 3) & 0x01);
+}
+
+// TOUCH
+void calibrarTouch() {
+  delay(300);
+  uint32_t suma = 0;
+  for (int i = 0; i < 25; i++) {
+    suma += touchRead(TOUCH_PIN);
+    delay(10);
+  }
+  touchBase = suma / 25;
+  touchUmbral = (touchBase > 20) ? (touchBase - 20) : (touchBase / 2);
+}
+
+//*****************************************/
+// Configuración
+//*****************************************/
+void setup() {
+  // LEDS COMO SALIDAS
+  pinMode(LEDM_0, OUTPUT); pinMode(LEDM_1, OUTPUT);
+  pinMode(LEDM_2, OUTPUT); pinMode(LEDM_3, OUTPUT);
+  pinMode(LEDA_0, OUTPUT); pinMode(LEDA_1, OUTPUT);
+  pinMode(LEDA_2, OUTPUT); pinMode(LEDA_3, OUTPUT);
+  pinMode(LED_ALARMA, OUTPUT);
+
+  // LEDS APAGADOS AL INICIO
+  digitalWrite(LEDM_0, LOW); digitalWrite(LEDM_1, LOW);
+  digitalWrite(LEDM_2, LOW); digitalWrite(LEDM_3, LOW);
+  digitalWrite(LEDA_0, LOW); digitalWrite(LEDA_1, LOW);
+  digitalWrite(LEDA_2, LOW); digitalWrite(LEDA_3, LOW);
+  digitalWrite(LED_ALARMA, LOW);
+
+  // BOTONES COMO ENTRADAS PULLUP 
+  pinMode(BTN_INC, INPUT_PULLUP);
+  pinMode(BTN_DEC, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(BTN_INC), ISR_INC, FALLING);
+  attachInterrupt(digitalPinToInterrupt(BTN_DEC), ISR_DEC, FALLING);
+
+  // TOUCH
+  calibrarTouch();
+  touchAttachInterrupt(TOUCH_PIN, touchISR, touchUmbral);
+
+  // TIMER0
+  const esp_timer_create_args_t cfg = {
+    .callback = &onTimer250ms,
+    .arg = nullptr,
+    .dispatch_method = ESP_TIMER_TASK,
+    .name = "cnt250ms"
+  };
+  esp_timer_create(&cfg, &timer250ms);
+  esp_timer_start_periodic(timer250ms, TICK_US);
+}
+
+//*****************************************/
+// Loop infinito
+//*****************************************/
+void loop() {
+  // Mostrar valores de ambos contadores
+  mostrar4bits(contadorManual, LEDM_0, LEDM_1, LEDM_2, LEDM_3);
+  mostrar4bits(contadorAutomatico, LEDA_0, LEDA_1, LEDA_2, LEDA_3);
+
+  // Reset de touch
+  if (touchFlag) {
+    touchFlag = false;
+    contadorAutomatico = 0;
+  }
+
+  delay(5); // Estabilidad 
+}
